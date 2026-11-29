@@ -57,6 +57,8 @@ exec_arm64_bin() {
     fi
     export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-x11}"
     export SDL_AUDIO_DRIVER="${SDL_AUDIO_DRIVER:-pulseaudio}"
+    export PULSE_SERVER="${PULSE_SERVER:-unix:$HOST/tmp/pulse/native}"
+    export PULSE_LATENCY_MSEC="${PULSE_LATENCY_MSEC:-60}"
     export SDL_JOYSTICK_HIDAPI=0
     export MESA_VK_WSI_PRESENT_MODE="${MESA_VK_WSI_PRESENT_MODE:-fifo}"
     if [ ! -e "/lib/ld-linux-aarch64.so.1" ] && [ -x "$LOADER" ]; then

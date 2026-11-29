@@ -437,10 +437,10 @@ def sync_android_engine_config(
         gen["extra_dmem_in_mbytes"] = extra_dmem
         gen["extra_fmem_in_mbytes"] = extra_fmem
 
-        # Keep asynchronous shad_log.txt enabled so any crash/black-screen leaves full Vulkan/FEX diagnostics
+        # Keep synchronous shad_log.txt enabled during alpha so crashes flush every line before exit
         log = engine_cfg.setdefault("Log", {})
         log["enable"] = True
-        log["sync"] = False
+        log["sync"] = True
         log["append"] = False
         log["skip_duplicate"] = True
 

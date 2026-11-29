@@ -126,9 +126,10 @@ import sys
 import zipfile
 
 target, manifest, appimage_file, appimage_name, virtualkeys = sys.argv[1:6]
-with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
     zf.write(manifest, "port.json")
-    zf.write(appimage_file, appimage_name)
+    # AppImage payload is already gzip-compressed SquashFS; store uncompressed for fast & reliable Android ZipInputStream import
+    zf.write(appimage_file, appimage_name, compress_type=zipfile.ZIP_STORED)
     if os.path.isfile(virtualkeys):
         zf.write(virtualkeys, "virtualkeys.json")
 

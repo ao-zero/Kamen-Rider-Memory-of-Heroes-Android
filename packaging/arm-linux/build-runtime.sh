@@ -176,6 +176,50 @@ for orig, repl, label in [
 as_cpp.write_text(as_txt, encoding="utf-8")
 print("[patch] Preserved Android 39-bit VA & /proc/self/maps gap mapper in address_space.cpp")
 
+# 3c) Add dladdr() symbolizer in signals.cpp and presenter stage markers in vk_presenter.cpp
+sig_cpp = src / "src" / "core" / "signals.cpp"
+sig_txt = sig_cpp.read_text(encoding="utf-8")
+assert "#include <csignal>\n#include <pthread.h>\n" in sig_txt
+sig_txt = sig_txt.replace(
+    "#include <csignal>\n#include <pthread.h>\n",
+    "#include <csignal>\n#include <cstdio>\n#include <dlfcn.h>\n#include <pthread.h>\n",
+    1,
+)
+sig_target = '            UNREACHABLE_MSG("Unhandled access violation at code address {}: {} address {}",'
+assert sig_target in sig_txt
+sig_dladdr = (
+    '            Dl_info dli{};\n'
+    '            if (dladdr(code_address, &dli) != 0) {\n'
+    '                std::fprintf(stderr, "CRASH_SYMBOL: file=%s sym=%s offset=0x%lx fault=%p\\n",\n'
+    '                             dli.dli_fname ? dli.dli_fname : "<unknown>",\n'
+    '                             dli.dli_sname ? dli.dli_sname : "<unknown>",\n'
+    '                             static_cast<unsigned long>(reinterpret_cast<uintptr_t>(code_address) -\n'
+    '                                                        reinterpret_cast<uintptr_t>(dli.dli_fbase)),\n'
+    '                             info->si_addr);\n'
+    '                std::fflush(stderr);\n'
+    '            }\n'
+    + sig_target
+)
+sig_cpp.write_text(sig_txt.replace(sig_target, sig_dladdr, 1), encoding="utf-8")
+print("[patch] Added dladdr() crash symbolizer in src/core/signals.cpp")
+
+vp_cpp = src / "src" / "video_core" / "renderer_vulkan" / "vk_presenter.cpp"
+vp_txt = vp_cpp.read_text(encoding="utf-8")
+assert "    const u32 num_images = swapchain.GetImageCount();\n" in vp_txt
+vp_txt = vp_txt.replace(
+    "    const u32 num_images = swapchain.GetImageCount();\n",
+    '    std::fprintf(stderr, "BACHATA_RASTERIZER_READY\\n");\n    std::fflush(stderr);\n    const u32 num_images = swapchain.GetImageCount();\n',
+    1,
+)
+assert "    ImGui::Layer::AddLayer(Common::Singleton<Core::Devtools::Layer>::Instance());\n" in vp_txt
+vp_txt = vp_txt.replace(
+    "    ImGui::Layer::AddLayer(Common::Singleton<Core::Devtools::Layer>::Instance());\n",
+    '    std::fprintf(stderr, "BACHATA_PRESENTER_READY\\n");\n    std::fflush(stderr);\n    ImGui::Layer::AddLayer(Common::Singleton<Core::Devtools::Layer>::Instance());\n',
+    1,
+)
+vp_cpp.write_text(vp_txt, encoding="utf-8")
+print("[patch] Added presenter stage markers in src/video_core/renderer_vulkan/vk_presenter.cpp")
+
 # 4) Switch build-shadps4-arm64.sh to ENABLE_BACHATA_RUNTIME=OFF and add $ORIGIN/../lib rpath
 bs = src / "runtime" / "scripts" / "build-shadps4-arm64.sh"
 bs_txt = bs.read_text(encoding="utf-8")

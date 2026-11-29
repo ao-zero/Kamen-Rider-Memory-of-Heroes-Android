@@ -2160,6 +2160,9 @@ class KRAndroidLauncher:
             vid_drv = self.cfg.get("video_backend", "auto")
             env["SDL_VIDEODRIVER"] = vid_drv if vid_drv != "auto" else "x11"
             env["SDL_AUDIO_DRIVER"] = env.get("SDL_AUDIO_DRIVER", "pulseaudio")
+            fxd_pulse = f"unix:{os.environ.get('FXD_ROOT', '/data/user/0/ro.cobrabm.fexdroid/files/rootfs')}/tmp/pulse/native"
+            env["PULSE_SERVER"] = env.get("PULSE_SERVER", fxd_pulse)
+            env["PULSE_LATENCY_MSEC"] = env.get("PULSE_LATENCY_MSEC", "60")
             env["SDL_JOYSTICK_HIDAPI"] = "0"
             env["MESA_VK_WSI_PRESENT_MODE"] = env.get("MESA_VK_WSI_PRESENT_MODE", "fifo")
 
