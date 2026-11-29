@@ -146,6 +146,36 @@ em_txt = em_txt.replace(orig_em_early, new_em_early, 1).replace(orig_em_late, ne
 em.write_text(em_txt, encoding="utf-8")
 print("[patch] Deferred Core::Memory & Core::Linker init until after WindowSDL on __aarch64__")
 
+# 3b) Preserve Android 39-bit VA (USER_MAX=0x3FFFFFFFFF) and /proc/self/maps gap mapper in address_space.cpp
+as_cpp = src / "src" / "core" / "address_space.cpp"
+as_txt = as_cpp.read_text(encoding="utf-8")
+for orig, repl, label in [
+    (
+        "#if defined(ENABLE_BACHATA_RUNTIME)\n// Android devices commonly expose a 39-bit userspace.",
+        "#if defined(ENABLE_BACHATA_RUNTIME) || defined(__aarch64__)\n// Android devices commonly expose a 39-bit userspace.",
+        "USER_MAX 39-bit VA",
+    ),
+    (
+        "#if defined(ENABLE_BACHATA_RUNTIME)\n        std::vector<std::pair<VAddr, VAddr>> occupied_ranges;",
+        "#if defined(ENABLE_BACHATA_RUNTIME) || defined(__aarch64__)\n        std::vector<std::pair<VAddr, VAddr>> occupied_ranges;",
+        "/proc/self/maps gap mapper",
+    ),
+    (
+        "#ifdef ENABLE_BACHATA_RUNTIME\n        for (const auto [mapped_begin, mapped_end] : occupied_ranges) {",
+        "#if defined(ENABLE_BACHATA_RUNTIME) || defined(__aarch64__)\n        for (const auto [mapped_begin, mapped_end] : occupied_ranges) {",
+        "subtract occupied_ranges",
+    ),
+    (
+        "#if !defined(__FreeBSD__) && !defined(ENABLE_BACHATA_RUNTIME)\n        madvise(virtual_base, virtual_size, MADV_HUGEPAGE);",
+        "#if !defined(__FreeBSD__) && !defined(ENABLE_BACHATA_RUNTIME) && !defined(__aarch64__)\n        madvise(virtual_base, virtual_size, MADV_HUGEPAGE);",
+        "skip MADV_HUGEPAGE on Android",
+    ),
+]:
+    assert orig in as_txt, f"Expected block ({label}) not found in src/core/address_space.cpp"
+    as_txt = as_txt.replace(orig, repl, 1)
+as_cpp.write_text(as_txt, encoding="utf-8")
+print("[patch] Preserved Android 39-bit VA & /proc/self/maps gap mapper in address_space.cpp")
+
 # 4) Switch build-shadps4-arm64.sh to ENABLE_BACHATA_RUNTIME=OFF and add $ORIGIN/../lib rpath
 bs = src / "runtime" / "scripts" / "build-shadps4-arm64.sh"
 bs_txt = bs.read_text(encoding="utf-8")

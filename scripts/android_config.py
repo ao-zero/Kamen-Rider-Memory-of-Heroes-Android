@@ -71,7 +71,7 @@ DEVICE_DEFAULTS: Dict[str, str] = {
     "game_dir": "",
     "resolution": "720p (1280x720)",
     "fps": "60 FPS (Native Unlock)",
-    "show_fps": "true",
+    "show_fps": "false",
     "fsr_enabled": "true",
     "async_shaders": "true",
     "vsync_mode": "Fifo",
@@ -429,7 +429,7 @@ def sync_android_engine_config(
 
         gen = engine_cfg.setdefault("General", {})
         gen["console_language"] = 1  # English slot (target of indo_patcher.py Bakka Sub strings)
-        gen["show_fps_counter"] = show_fps
+        gen["show_fps_counter"] = False if on_device else show_fps
         gen["show_splash"] = False
         gen["dev_kit_mode"] = False
         gen["discord_rpc_enabled"] = False
@@ -455,6 +455,7 @@ def sync_android_engine_config(
         inp["cursor_hide_timeout"] = 0
         inp["cursor_state"] = 1
         inp["background_controller_input"] = True
+        inp["motion_controls_enabled"] = False
         if on_device:
             inp["mouse_to_joystick"] = "none"
 
@@ -474,7 +475,11 @@ def sync_android_input_config(
         disable_mouse_look = is_nixport_device()
 
     deadzone = int(cfg.get("deadzone", "8"))
-    mouse_mode = "none" if disable_mouse_look else "right"
+    mouse_line = (
+        "# mouse_to_joystick disabled via config.json (Android touch mode)"
+        if disable_mouse_look
+        else "mouse_to_joystick = right"
+    )
 
     ini_content = f"""# ==============================================================================
 # KAMEN RIDER: MEMORY OF HEROES (CUSA17374) - ANDROID ARM64 INPUT CONFIGURATION
@@ -482,7 +487,7 @@ def sync_android_input_config(
 # ==============================================================================
 
 # --- Pointer / Touch Conflict Protection ---
-mouse_to_joystick = {mouse_mode}
+{mouse_line}
 mouse_movement_params = 0.5, 1.0, 0.1
 
 # --- Gamepad / Virtual Touch Controller Bindings (nixport.virtualkeys.v1) ---

@@ -328,18 +328,21 @@ class KRAndroidLauncher:
         self._render_active_tab()
 
     def _build_mobile_topbar(self, parent: tk.Frame) -> None:
-        """Full-width thumb-friendly top navigation bar for landscape smartphones."""
+        """Full-width thumb-friendly top navigation bar with safe margins against edge triggers."""
         t = self._t()
         sw, _sh = self._screen_dims()
         compact_w = sw < 1380
+        wide_w = sw >= 1520
 
         bar = tk.Frame(parent, bg=t["bg_sidebar"], height=self._s(58))
         bar.pack(side="top", fill="x")
         bar.pack_propagate(False)
 
-        # Left: App icon + concise brand title
+        edge_pad = self._s(130 if wide_w else 14)
+
+        # Left: App icon + concise brand title (shifted clear of L2 edge on wide phones)
         brand = tk.Frame(bar, bg=t["bg_sidebar"])
-        brand.pack(side="left", padx=(self._s(14), self._s(10)), fill="y")
+        brand.pack(side="left", padx=(edge_pad, self._s(10)), fill="y")
         if self._icon_small is not None:
             tk.Label(brand, image=self._icon_small, bg=t["bg_sidebar"], bd=0).pack(
                 side="left", padx=(0, self._s(8)), pady=self._s(8)
@@ -354,9 +357,9 @@ class KRAndroidLauncher:
             anchor="w",
         ).pack(side="left")
 
-        # Right: Theme + Language touch pills
+        # Right: Theme + Language touch pills (shifted clear of R2 edge on wide phones)
         right = tk.Frame(bar, bg=t["bg_sidebar"])
-        right.pack(side="right", padx=(self._s(8), self._s(14)), fill="y")
+        right.pack(side="right", padx=(self._s(8), edge_pad), fill="y")
 
         lang_code = ai18n.normalize_lang(self.cfg.get("language", "id"))
         self._make_pill(
@@ -872,7 +875,7 @@ class KRAndroidLauncher:
             wraplength=self._s(540 if compact_w else 760),
         ).pack(fill="x", pady=(self._s(2), 0))
 
-        # --- RIGHT 1: Quick Performance Card ---
+        # --- RIGHT 1: Quick Performance Card (no duplicate FPS HUD; nixport has built-in performance overlay) ---
         c_perf = self._make_card(right_col, padx=16, pady=12)
         c_perf.pack(fill="x", pady=(0, self._s(10)))
         p_head = tk.Frame(c_perf, bg=t["bg_card"])
@@ -890,10 +893,12 @@ class KRAndroidLauncher:
             bg=t["bg_card"],
             fg=t["text_secondary"],
             font=self._font(10),
-        ).pack(side="right")
+        ).pack(side="right", padx=(0, self._s(110 if sw >= 1520 else 0)))
 
+        perf_body = tk.Frame(c_perf, bg=t["bg_card"])
+        perf_body.pack(fill="x", padx=(0, self._s(110 if sw >= 1520 else 0)))
         self._override_row(
-            c_perf,
+            perf_body,
             self._tr("lbl_resolution"),
             [
                 ("540p (960x540)", "540p"),
@@ -904,7 +909,7 @@ class KRAndroidLauncher:
             lambda v: self._set_quick_setting("resolution", v),
         )
         self._override_row(
-            c_perf,
+            perf_body,
             self._tr("lbl_fps"),
             [
                 ("30 FPS (Locked)", "30 FPS"),
@@ -914,18 +919,11 @@ class KRAndroidLauncher:
             lambda v: self._set_quick_setting("fps", v),
         )
         self._override_row(
-            c_perf,
+            perf_body,
             self._tr("lbl_fsr"),
             [("true", "On"), ("false", "Off")],
             self.cfg["fsr_enabled"],
             lambda v: self._set_quick_setting("fsr_enabled", v),
-        )
-        self._override_row(
-            c_perf,
-            self._tr("lbl_fps_hud"),
-            [("true", "On"), ("false", "Off")],
-            self.cfg["show_fps"],
-            lambda v: self._set_quick_setting("show_fps", v),
         )
 
         # --- RIGHT 2: Status, Log Viewer & Diagnostic Export Card ---
@@ -2152,7 +2150,7 @@ class KRAndroidLauncher:
         eboot = gd / "eboot.bin"
         fs_flag = "false" if self.on_device else "true"
         game_args = [str(runtime_bin), "-g", str(eboot.resolve()), "-f", fs_flag]
-        if self.cfg.get("show_fps") == "true":
+        if not self.on_device and self.cfg.get("show_fps") == "true":
             game_args.append("--show-fps")
 
         env = dict(os.environ)

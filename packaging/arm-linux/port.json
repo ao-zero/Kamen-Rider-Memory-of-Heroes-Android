@@ -11,10 +11,11 @@
       "id": "launcher",
       "name": "KR Memory of Heroes Launcher",
       "kind": "launcher",
+      "display": "x11",
       "command": "AppRun launcher",
       "desc": "Configure CUSA17374 folder, 540p/720p presets, 30/60 FPS, and Indonesian Patch (Bakka Sub)",
       "input": {
-        "style": "touch",
+        "style": "none",
         "touchpad": "direct"
       }
     },

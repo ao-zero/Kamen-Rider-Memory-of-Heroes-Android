@@ -145,7 +145,6 @@ case "$VERB" in
             exit 3
         fi
         LOG_FILE="$DATA/logs/launch.log"
-        SHOW_FPS="$(run_py "$TREE/entry_main.py" get-key show_fps "$CONFIG" || echo true)"
         VID_DRV="$(run_py "$TREE/entry_main.py" get-key video_backend "$CONFIG" || echo auto)"
         if [ -n "$VID_DRV" ] && [ "$VID_DRV" != "auto" ]; then
             export SDL_VIDEODRIVER="$VID_DRV"
@@ -159,11 +158,7 @@ case "$VERB" in
             echo "GAME_DIR=$GAME_DIR"
             echo "DISPLAY=${DISPLAY:-} VK_ICD_FILENAMES=${VK_ICD_FILENAMES:-} FEXDROID_PRESENT=${FEXDROID_PRESENT:-}"
         } > "$LOG_FILE" 2>&1
-        if [ "$SHOW_FPS" = "true" ]; then
-            exec_arm64_bin "$CORE_BIN" -g "$GAME_DIR/eboot.bin" -f false --show-fps "$@" >>"$LOG_FILE" 2>&1
-        else
-            exec_arm64_bin "$CORE_BIN" -g "$GAME_DIR/eboot.bin" -f false "$@" >>"$LOG_FILE" 2>&1
-        fi
+        exec_arm64_bin "$CORE_BIN" -g "$GAME_DIR/eboot.bin" -f false "$@" >>"$LOG_FILE" 2>&1
         ;;
 
     info)
