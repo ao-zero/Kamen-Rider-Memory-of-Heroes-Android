@@ -718,19 +718,7 @@ bs_txt = bs_txt.replace(
     1,
 )
 bs.write_text(bs_txt, encoding="utf-8")
-
-fex_bs = src / "runtime" / "scripts" / "build-fexcore-smoke-aarch64.sh"
-fex_txt = fex_bs.read_text(encoding="utf-8")
-assert "  -DCMAKE_CXX_COMPILER=clang++ \\\n" in fex_txt
-fex_bs.write_text(
-    fex_txt.replace(
-        "  -DCMAKE_CXX_COMPILER=clang++ \\\n",
-        "  -DCMAKE_CXX_COMPILER=clang++ \\\n  -DCMAKE_C_COMPILER_LAUNCHER=ccache \\\n  -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \\\n",
-        1,
-    ),
-    encoding="utf-8",
-)
-print("[patch] Switched build-shadps4-arm64.sh to ENABLE_BACHATA_RUNTIME=OFF + rpath + ccache (FEX + shadPS4)")
+print("[patch] Switched build-shadps4-arm64.sh to ENABLE_BACHATA_RUNTIME=OFF + rpath + ccache (FEX auto-uses ccache)")
 PY
 
 # ---- Step 3: Run Debian Trixie ARM64 cross-compile ---------------------------
