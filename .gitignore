@@ -3,6 +3,7 @@ ANDROID_IMPLEMENTATION_PLAN.md
 
 # Build artifacts & cross-compile sysroot
 .local-deps/
+graphify-out/
 out/
 dist/
 build/

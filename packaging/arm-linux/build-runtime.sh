@@ -176,13 +176,13 @@ for orig, repl, label in [
 as_cpp.write_text(as_txt, encoding="utf-8")
 print("[patch] Preserved Android 39-bit VA & /proc/self/maps gap mapper in address_space.cpp")
 
-# 3c) Add dladdr() symbolizer in signals.cpp and presenter stage markers in vk_presenter.cpp
+# 3c) Add dladdr() + backtrace() in signals.cpp and rasterizer/presenter stage markers
 sig_cpp = src / "src" / "core" / "signals.cpp"
 sig_txt = sig_cpp.read_text(encoding="utf-8")
 assert "#include <csignal>\n#include <pthread.h>\n" in sig_txt
 sig_txt = sig_txt.replace(
     "#include <csignal>\n#include <pthread.h>\n",
-    "#include <csignal>\n#include <cstdio>\n#include <dlfcn.h>\n#include <pthread.h>\n",
+    "#include <csignal>\n#include <cstdio>\n#include <dlfcn.h>\n#include <execinfo.h>\n#include <pthread.h>\n#include <unistd.h>\n",
     1,
 )
 sig_target = '            UNREACHABLE_MSG("Unhandled access violation at code address {}: {} address {}",'
@@ -196,12 +196,51 @@ sig_dladdr = (
     '                             static_cast<unsigned long>(reinterpret_cast<uintptr_t>(code_address) -\n'
     '                                                        reinterpret_cast<uintptr_t>(dli.dli_fbase)),\n'
     '                             info->si_addr);\n'
-    '                std::fflush(stderr);\n'
     '            }\n'
+    '            void* bt[32];\n'
+    '            int bt_n = backtrace(bt, 32);\n'
+    '            std::fprintf(stderr, "CRASH_BACKTRACE (%d frames):\\n", bt_n);\n'
+    '            std::fflush(stderr);\n'
+    '            backtrace_symbols_fd(bt, bt_n, STDERR_FILENO);\n'
     + sig_target
 )
 sig_cpp.write_text(sig_txt.replace(sig_target, sig_dladdr, 1), encoding="utf-8")
-print("[patch] Added dladdr() crash symbolizer in src/core/signals.cpp")
+print("[patch] Added dladdr() + backtrace() crash symbolizer in src/core/signals.cpp")
+
+bc_cpp = src / "src" / "video_core" / "buffer_cache" / "buffer_cache.cpp"
+bc_txt = bc_cpp.read_text(encoding="utf-8")
+assert '    Vulkan::SetObjectName(instance.GetDevice(), gds_buffer.Handle(), "GDS Buffer");\n' in bc_txt
+bc_cpp.write_text(
+    "#include <cstdio>\n" + bc_txt.replace(
+        '    Vulkan::SetObjectName(instance.GetDevice(), gds_buffer.Handle(), "GDS Buffer");\n',
+        '    std::fprintf(stderr, "BACHATA_BUFFERCACHE_BODY\\n");\n    std::fflush(stderr);\n    Vulkan::SetObjectName(instance.GetDevice(), gds_buffer.Handle(), "GDS Buffer");\n',
+        1,
+    ),
+    encoding="utf-8",
+)
+tc_cpp = src / "src" / "video_core" / "texture_cache" / "texture_cache.cpp"
+tc_txt = tc_cpp.read_text(encoding="utf-8")
+assert "    const auto null_id = GetNullImage(vk::Format::eR8G8B8A8Unorm);\n" in tc_txt
+tc_cpp.write_text(
+    "#include <cstdio>\n" + tc_txt.replace(
+        "    const auto null_id = GetNullImage(vk::Format::eR8G8B8A8Unorm);\n",
+        '    std::fprintf(stderr, "BACHATA_TEXTURECACHE_BODY\\n");\n    std::fflush(stderr);\n    const auto null_id = GetNullImage(vk::Format::eR8G8B8A8Unorm);\n',
+        1,
+    ),
+    encoding="utf-8",
+)
+pc_cpp = src / "src" / "video_core" / "renderer_vulkan" / "vk_pipeline_cache.cpp"
+pc_txt = pc_cpp.read_text(encoding="utf-8")
+assert "    const auto& vk12_props = instance.GetVk12Properties();\n" in pc_txt
+pc_cpp.write_text(
+    "#include <cstdio>\n" + pc_txt.replace(
+        "    const auto& vk12_props = instance.GetVk12Properties();\n",
+        '    std::fprintf(stderr, "BACHATA_PIPELINECACHE_BODY\\n");\n    std::fflush(stderr);\n    const auto& vk12_props = instance.GetVk12Properties();\n',
+        1,
+    ),
+    encoding="utf-8",
+)
+print("[patch] Added BufferCache/TextureCache/PipelineCache stage markers")
 
 vp_cpp = src / "src" / "video_core" / "renderer_vulkan" / "vk_presenter.cpp"
 vp_txt = vp_cpp.read_text(encoding="utf-8")
