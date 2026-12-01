@@ -291,6 +291,418 @@ vp_txt = vp_txt.replace(
 vp_cpp.write_text(vp_txt, encoding="utf-8")
 print("[patch] Added presenter stage markers in src/video_core/renderer_vulkan/vk_presenter.cpp")
 
+# 3d) Fix Mono Boehm GC stop-the-world (signal 30) deadlock on ARM64/FEX:
+#     - Make PendingOrbisSignal volatile + signal-fenced, loop FlushPendingOrbisSignal
+#       for back-to-back kills, and remove non-async-signal-safe fprintf from SigactionHandler.
+#     - Flush deferred guest signals in all remaining blocking HLE waits (EventFlag, Equeue,
+#       pthread_join/once, sceKernelNanosleep/Usleep, VideoOut WaitVblank/WaitVoLabel, AudioOut)
+#       with mutexes unlocked so Mono GC never stalls at 0 FPS waiting on a parked thread.
+fex_flush_decl = (
+    "#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU\n"
+    "namespace Core::Fex {\n"
+    "void FlushPendingGuestOrbisSignal() noexcept;\n"
+    "} // namespace Core::Fex\n"
+    "#endif\n"
+)
+
+for rel_path, orig, repl, label in [
+    (
+        "src/core/fex/fex_guest_engine.cpp",
+        "struct PendingOrbisSignalState final {\n"
+        "  std::uintptr_t Handler {};\n"
+        "  int OrbisSig {};\n"
+        "  bool Pending {};\n"
+        "  bool Flushing {};",
+        "struct PendingOrbisSignalState final {\n"
+        "  volatile std::uintptr_t Handler {};\n"
+        "  volatile int OrbisSig {};\n"
+        "  volatile bool Pending {};\n"
+        "  bool Flushing {};",
+        "fex_guest_engine volatile PendingOrbisSignal",
+    ),
+    (
+        "src/core/fex/fex_guest_engine.cpp",
+        "  void FlushPendingOrbisSignal() {\n"
+        "    if (!PendingOrbisSignal.Pending || PendingOrbisSignal.Flushing ||\n"
+        "        ActiveFexExecution.Context == nullptr || ActiveFexExecution.Thread == nullptr ||\n"
+        "        PendingOrbisSignal.Handler == 0) {\n"
+        "      return;\n"
+        "    }\n"
+        "    const auto handler = PendingOrbisSignal.Handler;\n"
+        "    const auto sig = PendingOrbisSignal.OrbisSig;\n"
+        "    PendingOrbisSignal.Pending = false;\n"
+        "    PendingOrbisSignal.Handler = 0;\n"
+        "    PendingOrbisSignal.Flushing = true;",
+        "  void FlushPendingOrbisSignal() {\n"
+        "    while (PendingOrbisSignal.Pending && !PendingOrbisSignal.Flushing &&\n"
+        "           ActiveFexExecution.Context != nullptr && ActiveFexExecution.Thread != nullptr &&\n"
+        "           PendingOrbisSignal.Handler != 0) {\n"
+        "      std::atomic_signal_fence(std::memory_order_acquire);\n"
+        "      const auto handler = PendingOrbisSignal.Handler;\n"
+        "      const auto sig = PendingOrbisSignal.OrbisSig;\n"
+        "      PendingOrbisSignal.Pending = false;\n"
+        "      PendingOrbisSignal.Handler = 0;\n"
+        "      PendingOrbisSignal.Flushing = true;",
+        "fex_guest_engine FlushPendingOrbisSignal loop open",
+    ),
+    (
+        "src/core/fex/fex_guest_engine.cpp",
+        "    // Restore interrupted frame for resume (HLE or JIT trampoline).\n"
+        "    std::copy(saved_gprs.begin(), saved_gprs.end(), std::begin(state.gregs));\n"
+        "    state.rip = saved_rip;\n"
+        "    state.gregs[REG_RSP] = saved_rsp;\n"
+        "    PendingOrbisSignal.Flushing = false;\n"
+        "  }",
+        "    // Restore interrupted frame for resume (HLE or JIT trampoline).\n"
+        "    std::copy(saved_gprs.begin(), saved_gprs.end(), std::begin(state.gregs));\n"
+        "    state.rip = saved_rip;\n"
+        "    state.gregs[REG_RSP] = saved_rsp;\n"
+        "    PendingOrbisSignal.Flushing = false;\n"
+        "    }\n"
+        "  }",
+        "fex_guest_engine FlushPendingOrbisSignal loop close",
+    ),
+    (
+        "src/core/fex/fex_guest_engine.cpp",
+        "  PendingOrbisSignal.Handler = guest_handler;\n"
+        "  PendingOrbisSignal.OrbisSig = orbis_sig;\n"
+        "  PendingOrbisSignal.Pending = true;\n"
+        "  PendingOrbisSignal.HasHostSnapshot = false;\n"
+        "  const bool active = ActiveFexExecution.Thread != nullptr &&\n"
+        "                      ActiveFexExecution.Syscalls != nullptr;\n"
+        "\n"
+        "  std::uint64_t host_pc = 0;\n"
+        "  std::uint64_t host_sp = 0;\n"
+        "  bool in_jit = false;\n"
+        "\n"
+        "#if defined(__aarch64__)\n"
+        "  if (rawContext != nullptr) {\n"
+        "    const auto* context = reinterpret_cast<const ucontext_t*>(rawContext);\n"
+        "    host_pc = static_cast<std::uint64_t>(context->uc_mcontext.pc);\n"
+        "    host_sp = static_cast<std::uint64_t>(context->uc_mcontext.sp);\n"
+        "    if (ActiveFexExecution.Context != nullptr && ActiveFexExecution.Thread != nullptr) {\n"
+        "      in_jit = ActiveFexExecution.Context->IsAddressInCodeBuffer(\n"
+        "          ActiveFexExecution.Thread, static_cast<std::uintptr_t>(host_pc));\n"
+        "    }\n"
+        "  }\n"
+        "#else\n"
+        "  static_cast<void>(rawContext);\n"
+        "#endif\n"
+        "\n"
+        "  std::fprintf(stderr,\n"
+        '               "BACHATA_FEX_SIGNAL defer orbis_sig=%d handler=%#lx active=%d host_pc=%#lx host_sp=%#lx in_jit=%d\\n",\n'
+        "               orbis_sig, static_cast<unsigned long>(guest_handler), active ? 1 : 0,\n"
+        "               static_cast<unsigned long>(host_pc), static_cast<unsigned long>(host_sp),\n"
+        "               in_jit ? 1 : 0);",
+        "  static_cast<void>(rawContext);\n"
+        "  PendingOrbisSignal.Handler = guest_handler;\n"
+        "  PendingOrbisSignal.OrbisSig = orbis_sig;\n"
+        "  PendingOrbisSignal.HasHostSnapshot = false;\n"
+        "  std::atomic_signal_fence(std::memory_order_release);\n"
+        "  PendingOrbisSignal.Pending = true;",
+        "fex_guest_engine async-signal-safe DeliverGuestOrbisSignal",
+    ),
+    (
+        "src/core/libraries/kernel/threads/event_flag.cpp",
+        "#include <condition_variable>\n#include <mutex>\n#include <thread>\n",
+        "#include <algorithm>\n#include <chrono>\n#include <condition_variable>\n#include <mutex>\n#include <thread>\n"
+        + fex_flush_decl,
+        "event_flag FEX flush decl",
+    ),
+    (
+        "src/core/libraries/kernel/threads/event_flag.cpp",
+        "        if (infinitely) {\n"
+        "            m_cond_var.wait(lock, waitFunc);\n"
+        "        } else {\n"
+        "            if (!m_cond_var.wait_for(lock, std::chrono::microseconds(micros), waitFunc)) {\n"
+        "                if (result != nullptr) {\n"
+        "                    *result = m_bits;\n"
+        "                }\n"
+        "                *ptr_micros = 0;\n"
+        "                --m_waiting_threads;\n"
+        "                return ORBIS_KERNEL_ERROR_ETIMEDOUT;\n"
+        "            }\n"
+        "        }",
+        "        if (infinitely) {\n"
+        "#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU\n"
+        "            while (!waitFunc()) {\n"
+        "                if (m_cond_var.wait_for(lock, std::chrono::milliseconds{25}, waitFunc)) {\n"
+        "                    break;\n"
+        "                }\n"
+        "                lock.unlock();\n"
+        "                Core::Fex::FlushPendingGuestOrbisSignal();\n"
+        "                lock.lock();\n"
+        "            }\n"
+        "#else\n"
+        "            m_cond_var.wait(lock, waitFunc);\n"
+        "#endif\n"
+        "        } else {\n"
+        "#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU\n"
+        "            const auto deadline =\n"
+        "                std::chrono::steady_clock::now() + std::chrono::microseconds(micros);\n"
+        "            bool signaled = waitFunc();\n"
+        "            while (!signaled) {\n"
+        "                const auto now = std::chrono::steady_clock::now();\n"
+        "                if (now >= deadline) {\n"
+        "                    break;\n"
+        "                }\n"
+        "                const auto slice = std::min(\n"
+        "                    std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now),\n"
+        "                    std::chrono::duration_cast<std::chrono::nanoseconds>(\n"
+        "                        std::chrono::milliseconds{25}));\n"
+        "                if (m_cond_var.wait_for(lock, slice, waitFunc)) {\n"
+        "                    signaled = true;\n"
+        "                    break;\n"
+        "                }\n"
+        "                lock.unlock();\n"
+        "                Core::Fex::FlushPendingGuestOrbisSignal();\n"
+        "                lock.lock();\n"
+        "                signaled = waitFunc();\n"
+        "            }\n"
+        "            if (!signaled) {\n"
+        "#else\n"
+        "            if (!m_cond_var.wait_for(lock, std::chrono::microseconds(micros), waitFunc)) {\n"
+        "#endif\n"
+        "                if (result != nullptr) {\n"
+        "                    *result = m_bits;\n"
+        "                }\n"
+        "                *ptr_micros = 0;\n"
+        "                --m_waiting_threads;\n"
+        "                return ORBIS_KERNEL_ERROR_ETIMEDOUT;\n"
+        "            }\n"
+        "        }",
+        "event_flag FEX signal flush",
+    ),
+    (
+        "src/core/libraries/kernel/equeue.cpp",
+        "#include <thread>\n",
+        "#include <algorithm>\n#include <chrono>\n#include <thread>\n" + fex_flush_decl,
+        "equeue FEX flush decl",
+    ),
+    (
+        "src/core/libraries/kernel/equeue.cpp",
+        "    if (micros == 0) {\n"
+        "        // Wait indefinitely for events\n"
+        "        std::unique_lock lock{m_mutex};\n"
+        "        m_cond.wait(lock, predicate);\n"
+        "    } else {\n"
+        "        // Wait up until the timeout value\n"
+        "        std::unique_lock lock{m_mutex};\n"
+        "        m_cond.wait_for(lock, std::chrono::microseconds(micros), predicate);\n"
+        "    }",
+        "    if (micros == 0) {\n"
+        "        // Wait indefinitely for events\n"
+        "        std::unique_lock lock{m_mutex};\n"
+        "#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU\n"
+        "        for (;;) {\n"
+        "            if (m_cond.wait_for(lock, std::chrono::milliseconds{25}, predicate)) {\n"
+        "                break;\n"
+        "            }\n"
+        "            lock.unlock();\n"
+        "            Core::Fex::FlushPendingGuestOrbisSignal();\n"
+        "            lock.lock();\n"
+        "        }\n"
+        "#else\n"
+        "        m_cond.wait(lock, predicate);\n"
+        "#endif\n"
+        "    } else {\n"
+        "        // Wait up until the timeout value\n"
+        "        std::unique_lock lock{m_mutex};\n"
+        "#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU\n"
+        "        const auto deadline =\n"
+        "            std::chrono::steady_clock::now() + std::chrono::microseconds(micros);\n"
+        "        for (;;) {\n"
+        "            const auto now = std::chrono::steady_clock::now();\n"
+        "            if (now >= deadline) {\n"
+        "                predicate();\n"
+        "                break;\n"
+        "            }\n"
+        "            const auto slice = std::min(\n"
+        "                std::chrono::duration_cast<std::chrono::nanoseconds>(deadline - now),\n"
+        "                std::chrono::duration_cast<std::chrono::nanoseconds>(\n"
+        "                    std::chrono::milliseconds{25}));\n"
+        "            if (m_cond.wait_for(lock, slice, predicate)) {\n"
+        "                break;\n"
+        "            }\n"
+        "            lock.unlock();\n"
+        "            Core::Fex::FlushPendingGuestOrbisSignal();\n"
+        "            lock.lock();\n"
+        "        }\n"
+        "#else\n"
+        "        m_cond.wait_for(lock, std::chrono::microseconds(micros), predicate);\n"
+        "#endif\n"
+        "    }",
+        "equeue FEX signal flush",
+    ),
+    (
+        "src/core/libraries/kernel/threads/pthread.cpp",
+        "#include <span>\n",
+        "#include <chrono>\n#include <span>\n#include <thread>\n" + fex_flush_decl,
+        "pthread FEX flush decl",
+    ),
+    (
+        "src/core/libraries/kernel/threads/pthread.cpp",
+        "    while (pthread->tid.load() != TidTerminated) {\n"
+        "        //_thr_testcancel(curthread);\n"
+        "        ASSERT(abstime == nullptr);\n"
+        "        pthread->tid.wait(tid);\n"
+        "    }",
+        "    while (pthread->tid.load() != TidTerminated) {\n"
+        "        //_thr_testcancel(curthread);\n"
+        "        ASSERT(abstime == nullptr);\n"
+        "#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU\n"
+        "        Core::Fex::FlushPendingGuestOrbisSignal();\n"
+        "        std::this_thread::sleep_for(std::chrono::milliseconds{5});\n"
+        "#else\n"
+        "        pthread->tid.wait(tid);\n"
+        "#endif\n"
+        "    }",
+        "pthread_join FEX signal flush",
+    ),
+    (
+        "src/core/libraries/kernel/threads/pthread.cpp",
+        "        } else if (state == PthreadOnceState::InProgress) {\n"
+        "            if (once_control->state.compare_exchange_strong(state, PthreadOnceState::Wait,\n"
+        "                                                            std::memory_order_acquire)) {\n"
+        "                once_control->state.wait(PthreadOnceState::Wait);\n"
+        "            }\n"
+        "        } else if (state == PthreadOnceState::Wait) {\n"
+        "            once_control->state.wait(state);\n"
+        "        }",
+        "        } else if (state == PthreadOnceState::InProgress) {\n"
+        "            if (once_control->state.compare_exchange_strong(state, PthreadOnceState::Wait,\n"
+        "                                                            std::memory_order_acquire)) {\n"
+        "#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU\n"
+        "                Core::Fex::FlushPendingGuestOrbisSignal();\n"
+        "                std::this_thread::sleep_for(std::chrono::milliseconds{1});\n"
+        "#else\n"
+        "                once_control->state.wait(PthreadOnceState::Wait);\n"
+        "#endif\n"
+        "            }\n"
+        "        } else if (state == PthreadOnceState::Wait) {\n"
+        "#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU\n"
+        "            Core::Fex::FlushPendingGuestOrbisSignal();\n"
+        "            std::this_thread::sleep_for(std::chrono::milliseconds{1});\n"
+        "#else\n"
+        "            once_control->state.wait(state);\n"
+        "#endif\n"
+        "        }",
+        "pthread_once FEX signal flush",
+    ),
+    (
+        "src/core/libraries/kernel/time.cpp",
+        "#include <ctime>\n#include <thread>\n",
+        "#include <ctime>\n#include <thread>\n" + fex_flush_decl,
+        "time FEX flush decl",
+    ),
+    (
+        "src/core/libraries/kernel/time.cpp",
+        "    std::chrono::nanoseconds remain;\n"
+        "    const auto uninterrupted = Common::AccurateSleep(duration, &remain, interruptible);",
+        "    std::chrono::nanoseconds remain{};\n"
+        "#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU\n"
+        "    bool uninterrupted = true;\n"
+        "    if (interruptible) {\n"
+        "        uninterrupted = Common::AccurateSleep(duration, &remain, true);\n"
+        "        Core::Fex::FlushPendingGuestOrbisSignal();\n"
+        "    } else {\n"
+        "        auto left = duration;\n"
+        "        while (left.count() > 0 && !Common::AccurateSleep(left, &remain, true)) {\n"
+        "            Core::Fex::FlushPendingGuestOrbisSignal();\n"
+        "            left = remain;\n"
+        "        }\n"
+        "        remain = std::chrono::nanoseconds{0};\n"
+        "    }\n"
+        "#else\n"
+        "    const auto uninterrupted = Common::AccurateSleep(duration, &remain, interruptible);\n"
+        "#endif",
+        "time nanosleep/usleep FEX signal flush",
+    ),
+    (
+        "src/core/libraries/videoout/driver.h",
+        "#include <condition_variable>\n#include <mutex>\n#include <queue>\n",
+        "#include <chrono>\n#include <condition_variable>\n#include <mutex>\n#include <queue>\n"
+        + fex_flush_decl,
+        "videoout driver.h FEX flush decl",
+    ),
+    (
+        "src/core/libraries/videoout/driver.h",
+        "    void WaitVoLabel(auto&& pred) {\n"
+        "        std::unique_lock lk{vo_mutex};\n"
+        "        vo_cv.wait(lk, pred);\n"
+        "    }",
+        "    void WaitVoLabel(auto&& pred) {\n"
+        "        std::unique_lock lk{vo_mutex};\n"
+        "#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU\n"
+        "        while (!pred()) {\n"
+        "            if (vo_cv.wait_for(lk, std::chrono::milliseconds{25}, pred)) {\n"
+        "                break;\n"
+        "            }\n"
+        "            lk.unlock();\n"
+        "            Core::Fex::FlushPendingGuestOrbisSignal();\n"
+        "            lk.lock();\n"
+        "        }\n"
+        "#else\n"
+        "        vo_cv.wait(lk, pred);\n"
+        "#endif\n"
+        "    }",
+        "videoout WaitVoLabel FEX signal flush",
+    ),
+    (
+        "src/core/libraries/videoout/video_out.cpp",
+        "    std::unique_lock lock{port->vo_mutex};\n"
+        "    const auto prev_counter = port->vblank_status.count;\n"
+        "    port->vblank_cv.wait(lock, [&]() { return prev_counter != port->vblank_status.count; });",
+        "    std::unique_lock lock{port->vo_mutex};\n"
+        "    const auto prev_counter = port->vblank_status.count;\n"
+        "#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU\n"
+        "    while (prev_counter == port->vblank_status.count) {\n"
+        "        if (port->vblank_cv.wait_for(lock, std::chrono::milliseconds{25},\n"
+        "                                     [&]() { return prev_counter != port->vblank_status.count; })) {\n"
+        "            break;\n"
+        "        }\n"
+        "        lock.unlock();\n"
+        "        Core::Fex::FlushPendingGuestOrbisSignal();\n"
+        "        lock.lock();\n"
+        "    }\n"
+        "#else\n"
+        "    port->vblank_cv.wait(lock, [&]() { return prev_counter != port->vblank_status.count; });\n"
+        "#endif",
+        "videoout WaitVblank FEX signal flush",
+    ),
+    (
+        "src/core/libraries/audio/audioout.cpp",
+        "#include <cstring>\n#include <memory>\n",
+        "#include <chrono>\n#include <cstring>\n#include <memory>\n" + fex_flush_decl,
+        "audioout FEX flush decl",
+    ),
+    (
+        "src/core/libraries/audio/audioout.cpp",
+        "        std::unique_lock lock{port->mutex};\n"
+        "        port->output_cv.wait(lock, [&] { return !port->output_ready; });",
+        "        std::unique_lock lock{port->mutex};\n"
+        "#ifdef SHADPS4_ENABLE_FEX_GUEST_CPU\n"
+        "        while (port->output_ready) {\n"
+        "            if (port->output_cv.wait_for(lock, std::chrono::milliseconds{25},\n"
+        "                                         [&] { return !port->output_ready; })) {\n"
+        "                break;\n"
+        "            }\n"
+        "            lock.unlock();\n"
+        "            Core::Fex::FlushPendingGuestOrbisSignal();\n"
+        "            lock.lock();\n"
+        "        }\n"
+        "#else\n"
+        "        port->output_cv.wait(lock, [&] { return !port->output_ready; });\n"
+        "#endif",
+        "audioout sceAudioOutOutput FEX signal flush",
+    ),
+]:
+    p = src / rel_path
+    txt = p.read_text(encoding="utf-8")
+    assert orig in txt, f"Expected block ({label}) not found in {rel_path}"
+    p.write_text(txt.replace(orig, repl, 1), encoding="utf-8")
+    print(f"[patch] Applied {label} in {rel_path}")
+
 # 4) Switch build-shadps4-arm64.sh to ENABLE_BACHATA_RUNTIME=OFF, add $ORIGIN/../lib rpath, and wire ccache
 bs = src / "runtime" / "scripts" / "build-shadps4-arm64.sh"
 bs_txt = bs.read_text(encoding="utf-8")

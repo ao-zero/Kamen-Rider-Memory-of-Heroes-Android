@@ -438,10 +438,10 @@ def sync_android_engine_config(
         gen["extra_dmem_in_mbytes"] = extra_dmem
         gen["extra_fmem_in_mbytes"] = extra_fmem
 
-        # Keep synchronous shad_log.txt enabled during alpha so crashes flush every line before exit
+        # Disable per-line fsync on shad_log.txt to avoid Android flash stalls (crashes flush to stderr)
         log = engine_cfg.setdefault("Log", {})
         log["enable"] = True
-        log["sync"] = True
+        log["sync"] = False
         log["append"] = False
         log["skip_duplicate"] = True
 
