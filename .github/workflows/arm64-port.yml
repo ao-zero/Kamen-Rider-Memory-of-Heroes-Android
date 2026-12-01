@@ -77,8 +77,24 @@ jobs:
             | tar xz -C "$dest" --strip-components=1 || true
           chmod +x "$dest"/scripts/*.sh 2>/dev/null || true
 
+      - name: Restore staged ARM64 runtime cache (skips C++ build when only Python/config changed)
+        id: runtime_cache
+        uses: actions/cache@v4
+        with:
+          path: out/arm64-linux/runtime-stage
+          key: kr-runtime-stage-v1-${{ hashFiles('runtime/runtime-lock.json', 'packaging/arm-linux/build-runtime.sh') }}
+
+      - name: Restore ccache for fast incremental C++ rebuilds
+        if: steps.runtime_cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: .local-deps/ccache
+          key: kr-ccache-v1-${{ hashFiles('runtime/runtime-lock.json') }}-${{ github.run_id }}
+          restore-keys: |
+            kr-ccache-v1-${{ hashFiles('runtime/runtime-lock.json') }}-
+
       - name: Build native ARM64 shadPS4 + FEXCore runtime (Debian Trixie)
-        if: ${{ github.event_name == 'push' || inputs.build_runtime != false }}
+        if: ${{ steps.runtime_cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || inputs.build_runtime != false) }}
         run: bash packaging/arm-linux/build-runtime.sh
 
       - name: Assemble Type-2 ARM64 AppImage & strict nixport.port.v1 archive

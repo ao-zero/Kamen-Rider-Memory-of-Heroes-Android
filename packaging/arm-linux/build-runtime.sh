@@ -12,6 +12,8 @@ root="$PWD"
 lock_file="$root/runtime/runtime-lock.json"
 src_dir="${KR_RUNTIME_SRC:-$root/.local-deps/shadps4-arm64}"
 stage_out="${KR_RUNTIME_STAGE:-$root/out/arm64-linux/runtime-stage}"
+ccache_dir="${KR_CCACHE_DIR:-$root/.local-deps/ccache}"
+mkdir -p "$ccache_dir"
 
 die() { echo "build-runtime: $*" >&2; exit 1; }
 
@@ -289,7 +291,7 @@ vp_txt = vp_txt.replace(
 vp_cpp.write_text(vp_txt, encoding="utf-8")
 print("[patch] Added presenter stage markers in src/video_core/renderer_vulkan/vk_presenter.cpp")
 
-# 4) Switch build-shadps4-arm64.sh to ENABLE_BACHATA_RUNTIME=OFF and add $ORIGIN/../lib rpath
+# 4) Switch build-shadps4-arm64.sh to ENABLE_BACHATA_RUNTIME=OFF, add $ORIGIN/../lib rpath, and wire ccache
 bs = src / "runtime" / "scripts" / "build-shadps4-arm64.sh"
 bs_txt = bs.read_text(encoding="utf-8")
 assert "-DENABLE_BACHATA_RUNTIME=ON" in bs_txt, "ENABLE_BACHATA_RUNTIME=ON not found in build-shadps4-arm64.sh"
@@ -298,21 +300,46 @@ bs_txt = bs_txt.replace(
     '-DCMAKE_EXE_LINKER_FLAGS:STRING="-L$arm64_link_dir -Wl,--build-id=sha1"',
     '-DCMAKE_EXE_LINKER_FLAGS:STRING="-L$arm64_link_dir -Wl,--build-id=sha1 -Wl,-rpath,\\$ORIGIN/../lib"',
 )
+bs_txt = bs_txt.replace(
+    "  -DCMAKE_CXX_COMPILER=clang++ \\\n",
+    "  -DCMAKE_CXX_COMPILER=clang++ \\\n  -DCMAKE_C_COMPILER_LAUNCHER=ccache \\\n  -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \\\n",
+    1,
+)
 bs.write_text(bs_txt, encoding="utf-8")
-print("[patch] Switched build-shadps4-arm64.sh to ENABLE_BACHATA_RUNTIME=OFF + rpath")
+
+fex_bs = src / "runtime" / "scripts" / "build-fexcore-smoke-aarch64.sh"
+fex_txt = fex_bs.read_text(encoding="utf-8")
+assert "  -DCMAKE_CXX_COMPILER=clang++ \\\n" in fex_txt
+fex_bs.write_text(
+    fex_txt.replace(
+        "  -DCMAKE_CXX_COMPILER=clang++ \\\n",
+        "  -DCMAKE_CXX_COMPILER=clang++ \\\n  -DCMAKE_C_COMPILER_LAUNCHER=ccache \\\n  -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \\\n",
+        1,
+    ),
+    encoding="utf-8",
+)
+print("[patch] Switched build-shadps4-arm64.sh to ENABLE_BACHATA_RUNTIME=OFF + rpath + ccache (FEX + shadPS4)")
 PY
 
 # ---- Step 3: Run Debian Trixie ARM64 cross-compile ---------------------------
 inner_cmd='
     bash runtime/scripts/install-debian-runtime-deps.sh
     apt-get install --yes --no-install-recommends -o Acquire::Retries=3 \
-        libpulse-dev:arm64 libpulse0:arm64 libasound2-dev:arm64 libasound2t64:arm64 || \
+        ccache libpulse-dev:arm64 libpulse0:arm64 libasound2-dev:arm64 libasound2t64:arm64 || \
     apt-get install --yes --no-install-recommends -o Acquire::Retries=3 \
-        libpulse-dev:arm64 libasound2-dev:arm64
+        ccache libpulse-dev:arm64 libasound2-dev:arm64
+    export CCACHE_DIR="${CCACHE_DIR:-/ccache}"
+    export CCACHE_MAXSIZE="2G"
+    export CCACHE_COMPILERCHECK="content"
+    export CCACHE_BASEDIR="/workspace"
+    export CCACHE_NOHASHDIR="1"
+    export CCACHE_SLOPPINESS="pch_defines,time_macros,include_file_mtime,include_file_ctime"
     export PKG_CONFIG_PATH=""
     export PKG_CONFIG_LIBDIR="/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig"
     git config --global --add safe.directory "*"
     bash runtime/scripts/build-shadps4-arm64.sh
+    ccache -s || true
+    chmod -R a+rX "$CCACHE_DIR" || true
     grep -E "SDL_AUDIO_DRIVER_" runtime/build/shadps4-arm64/externals/sdl3/include-config-release/build_config/SDL_build_config.h || true
 '
 
@@ -327,13 +354,15 @@ fi
 
 if [[ "$is_debian_trixie" == "1" ]]; then
     echo ">> Running natively inside Debian Trixie..."
-    bash -euo pipefail -c "$inner_cmd"
+    CCACHE_DIR="$ccache_dir" bash -euo pipefail -c "$inner_cmd"
 elif command -v docker >/dev/null 2>&1; then
     echo ">> Launching reproducible $builder_image Docker container for ARM64 cross-build..."
     docker run --rm \
         -e BACHATA_INSIDE_DEBIAN_CONTAINER=1 \
         -e DEBIAN_FRONTEND=noninteractive \
+        -e CCACHE_DIR=/ccache \
         -v "$src_dir:/workspace" \
+        -v "$ccache_dir:/ccache" \
         -w /workspace \
         "$builder_image" \
         bash -euo pipefail -c "$inner_cmd"
