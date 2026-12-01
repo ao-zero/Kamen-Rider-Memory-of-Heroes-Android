@@ -176,6 +176,36 @@ for orig, repl, label in [
 as_cpp.write_text(as_txt, encoding="utf-8")
 print("[patch] Preserved Android 39-bit VA & /proc/self/maps gap mapper in address_space.cpp")
 
+# 3b2) Preserve remaining Android ARM64 safety guards when ENABLE_BACHATA_RUNTIME=OFF:
+#   - vk_pipeline_serialization.cpp: skip WarmUp() (cached Shader::Info embeds guest ptrs -> SIGSEGV in __libc_free)
+#   - sys_net.cpp: keep offline P2PSocket fallback so Android sandbox never kills AF_INET sockets
+#   - user_manager.cpp: skip interactive stdin AskMigrationOption() prompt
+for rel_path, orig, repl, label in [
+    (
+        "src/video_core/renderer_vulkan/vk_pipeline_serialization.cpp",
+        "#ifdef ENABLE_BACHATA_RUNTIME\n    // Cached Shader::Info / pipeline keys can embed guest pointers.",
+        "#if defined(ENABLE_BACHATA_RUNTIME) || defined(__aarch64__)\n    // Cached Shader::Info / pipeline keys can embed guest pointers.",
+        "PipelineCache::WarmUp skip",
+    ),
+    (
+        "src/core/libraries/network/sys_net.cpp",
+        "#ifdef ENABLE_BACHATA_RUNTIME\n    // Android's app sandbox can terminate the glibc host process",
+        "#if defined(ENABLE_BACHATA_RUNTIME) || defined(__aarch64__)\n    // Android's app sandbox can terminate the glibc host process",
+        "sys_net offline AF_INET guard",
+    ),
+    (
+        "src/core/user_manager.cpp",
+        "#ifdef ENABLE_BACHATA_RUNTIME\n                constexpr TransferOption user_choice = TransferOption::Nothing;",
+        "#if defined(ENABLE_BACHATA_RUNTIME) || defined(__aarch64__)\n                constexpr TransferOption user_choice = TransferOption::Nothing;",
+        "user_manager non-interactive migration",
+    ),
+]:
+    p = src / rel_path
+    txt = p.read_text(encoding="utf-8")
+    assert orig in txt, f"Expected block ({label}) not found in {rel_path}"
+    p.write_text(txt.replace(orig, repl, 1), encoding="utf-8")
+    print(f"[patch] Preserved {label} on __aarch64__ in {rel_path}")
+
 # 3c) Add dladdr() + backtrace() in signals.cpp and rasterizer/presenter stage markers
 sig_cpp = src / "src" / "core" / "signals.cpp"
 sig_txt = sig_cpp.read_text(encoding="utf-8")

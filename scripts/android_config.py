@@ -424,8 +424,9 @@ def sync_android_engine_config(
         vulkan["vkvalidation_sync_enabled"] = False
         vulkan["vkcrash_diagnostic_enabled"] = False
         vulkan["renderdoc_enabled"] = False
-        vulkan["pipeline_cache_enabled"] = True
-        vulkan["pipeline_cache_archived"] = True
+        # Disable serialized Shader::Info pipeline cache on Android ARM64/FEX (prevents stale guest-ptr crash in WarmUp)
+        vulkan["pipeline_cache_enabled"] = not on_device
+        vulkan["pipeline_cache_archived"] = not on_device
 
         gen = engine_cfg.setdefault("General", {})
         gen["console_language"] = 1  # English slot (target of indo_patcher.py Bakka Sub strings)
