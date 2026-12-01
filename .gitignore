@@ -1,5 +1,7 @@
-# Internal planning notes
+# Internal planning notes & local agent rules
 ANDROID_IMPLEMENTATION_PLAN.md
+AGENTS.md
+.agents/
 
 # Build artifacts & cross-compile sysroot
 .local-deps/
